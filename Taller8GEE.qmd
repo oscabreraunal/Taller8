@@ -1,0 +1,293 @@
+---
+title: "Práctica 8 – Google Earth Engine y QGIS"
+subtitle: "Análisis Espacial y Reproducibilidad Técnica"
+author: "Oscar Cabrera"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+  pdf:
+    toc: true
+    number-sections: true
+    colorlinks: true
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: visual
+---
+
+# Introducción
+
+Google Earth Engine (GEE) constituye una plataforma de computación geoespacial basada en la nube que permite el procesamiento distribuido de grandes volúmenes de información satelital. En esta práctica se desarrollan ejercicios de análisis espacial mediante el cálculo de índices espectrales, la exportación de resultados hacia QGIS y la documentación reproducible utilizando Quarto.
+
+# Objetivos
+
+## Objetivo general
+
+Aplicar herramientas de Google Earth Engine y QGIS para el procesamiento de información satelital y la generación de productos cartográficos reproducibles.
+
+## Objetivos específicos
+
+- Comprender la arquitectura cliente-servidor de Google Earth Engine.
+- Calcular el índice MNDWI mediante imágenes Sentinel-2.
+- Analizar firmas espectrales de diferentes coberturas.
+- Integrar los resultados en QGIS.
+- Publicar el proyecto mediante GitHub.
+
+# Metodología
+
+## Software utilizado
+
+| Software | Versión |
+|-----------|----------|
+| Google Earth Engine | Web |
+| QGIS | 3.x |
+| Quarto | 1.x |
+| GitHub | Repositorio público |
+
+# Geoproceso 1. Álgebra de mapas (MNDWI)
+
+Se utilizó la colección Sentinel-2 Surface Reflectance para calcular el índice Modified Normalized Difference Water Index (MNDWI), definido por Xu (2006):
+
+$$
+MNDWI=\frac{Green-SWIR}{Green+SWIR}
+$$
+
+donde:
+
+- Green = Banda B3
+- SWIR = Banda B11
+
+Este índice incrementa la detectabilidad de cuerpos de agua reduciendo la respuesta espectral del suelo desnudo y de las áreas urbanas.
+
+## Script utilizado
+
+```javascript
+//==========================================
+// EJEMPLO BÁSICO EN GOOGLE EARTH ENGINE
+// Bogotá - Punto - Polígono - Sentinel-2
+//==========================================
+
+// 1. Definir un punto en Bogotá
+var bogota = ee.Geometry.Point([-74.0817, 4.6097]);
+
+// Centrar el mapa
+Map.centerObject(bogota, 11);
+
+// Agregar el punto
+Map.addLayer(bogota, {color: 'red'}, 'Punto Bogotá');
+
+
+// 2. Crear un polígono
+var poligono = ee.Geometry.Polygon([
+  [
+    [-74.15, 4.55],
+    [-74.15, 4.70],
+    [-74.00, 4.70],
+    [-74.00, 4.55],
+    [-74.15, 4.55]
+  ]
+]);
+
+Map.addLayer(poligono, {color: 'green'}, 'Polígono');
+
+
+// 3. Cargar imágenes Sentinel-2
+var s2 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(poligono)
+  .filterDate('2024-01-01', '2024-12-31')
+  .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 10))
+  .median()
+  .clip(poligono);
+
+
+// 4. Mostrar imagen RGB
+Map.addLayer(
+  s2,
+  {
+    bands: ['B4', 'B3', 'B2'],
+    min: 0,
+    max: 3000
+  },
+  'Sentinel-2 RGB'
+);
+
+
+// 5. Calcular el MNDWI
+var mndwi = s2.normalizedDifference(['B3', 'B11']).rename('MNDWI');
+
+
+// 6. Visualizar el MNDWI
+Map.addLayer(
+  mndwi,
+  {
+    min: -1,
+    max: 1,
+    palette: ['brown', 'white', 'blue']
+  },
+  'MNDWI'
+);
+
+
+// 7. Extraer cuerpos de agua
+var agua = mndwi.gt(0);
+
+Map.addLayer(
+  agua.selfMask(),
+  {
+    palette: ['0000FF']
+  },
+  'Agua'
+);
+
+
+// 8. Mostrar información
+print('Punto:', bogota);
+print('Polígono:', poligono);
+print('Sentinel-2:', s2);
+print('MNDWI:', mndwi);
+
+
+// 9. Exportar el MNDWI a Google Drive
+Export.image.toDrive({
+  image: mndwi,
+  description: 'MNDWI_Bogota',
+  folder: 'GEE',
+  fileNamePrefix: 'MNDWI_Bogota',
+  region: poligono,
+  scale: 10,
+  maxPixels: 1e13
+});
+```
+
+## Resultado obtenido
+
+```{r echo=FALSE, out.width="100%"}
+knitr::include_graphics("Imagenes/gee.png")
+```
+
+## Visualización en QGIS
+
+```{r echo=FALSE, out.width="100%"}
+knitr::include_graphics("Imagenes/qgis.png")
+```
+
+# Arquitectura cliente-servidor
+
+Google Earth Engine opera bajo un modelo cliente-servidor.
+
+## Objetos cliente
+
+Los objetos cliente corresponden a variables que existen únicamente en el computador del usuario. Ejemplos:
+
+```javascript
+var numero = 10;
+var lista = [1,2,3];
+```
+
+Estas variables son procesadas localmente por JavaScript o Python y no pueden ejecutar operaciones espaciales distribuidas sobre los catálogos de Earth Engine.
+
+## Objetos servidor
+
+Los objetos servidor representan referencias a datos almacenados en la infraestructura de Google.
+
+Ejemplos:
+
+```javascript
+ee.Image()
+ee.ImageCollection()
+ee.FeatureCollection()
+ee.Geometry()
+```
+
+Estos objetos no contienen directamente los datos en el computador del usuario; únicamente almacenan una descripción del proceso que será ejecutado en la nube.
+
+## ¿Por qué las listas nativas son incompatibles?
+
+Las listas y diccionarios nativos de JavaScript o Python no implementan los métodos de la API de Earth Engine. En consecuencia, operaciones como:
+
+- filter()
+- map()
+- reduce()
+- clip()
+
+solo pueden ejecutarse sobre objetos `ee.*`, ya que estas operaciones requieren procesamiento distribuido sobre servidores.
+
+## Función del método `.getInfo()`
+
+El método `.getInfo()` solicita explícitamente al servidor la evaluación de un objeto de Earth Engine y devuelve el resultado al cliente.
+
+Su utilización debe restringirse a la inspección de resultados pequeños debido a que:
+
+- interrumpe la ejecución distribuida;
+- transfiere información al computador local;
+- puede incrementar significativamente el tiempo de procesamiento.
+
+# Firmas espectrales y comportamiento radiométrico
+
+La resolución espectral permite diferenciar coberturas terrestres mediante la respuesta de la reflectancia en distintas regiones del espectro electromagnético.
+
+## Agua (Embalse de Tominé)
+
+El agua presenta:
+
+- baja reflectancia en el infrarrojo cercano (NIR);
+- absorción muy alta en el infrarrojo de onda corta (SWIR).
+
+Por ello, los cuerpos de agua aparecen con valores elevados del índice MNDWI.
+
+## Bosque altoandino
+
+La vegetación presenta:
+
+- elevada reflectancia en NIR debido a la estructura celular de las hojas;
+- disminución de reflectancia en SWIR controlada por el contenido de humedad.
+
+Estas diferencias espectrales permiten separar automáticamente agua y vegetación mediante índices espectrales.
+
+# Discusión
+
+Los resultados muestran que el índice MNDWI identifica adecuadamente cuerpos de agua superficiales. La combinación de Sentinel-2 y Google Earth Engine facilita el procesamiento masivo de imágenes mientras que QGIS permite la edición cartográfica y presentación final de resultados.
+
+# Reproducibilidad
+
+La práctica se desarrolló bajo principios de reproducibilidad mediante:
+
+- código fuente en Quarto;
+- scripts de Google Earth Engine;
+- imágenes generadas durante el procesamiento;
+- archivos JSON exportados;
+- proyecto publicado en GitHub.
+
+# Repositorio GitHub
+
+Repositorio público del proyecto:
+
+**https://github.com/USUARIO/NOMBRE_REPOSITORIO**
+
+El repositorio contiene:
+
+- reporte_analitico_practica_8.qmd
+- reporte_analitico_practica_8.html
+- reporte_analitico_practica_8.pdf
+- images/
+- json/
+- scripts/
+
+# Conclusiones
+
+1. Google Earth Engine permite procesar información geoespacial de manera distribuida bajo una arquitectura cliente-servidor.
+
+2. El índice MNDWI constituye una herramienta eficiente para la identificación de cuerpos de agua mediante imágenes Sentinel-2.
+
+3. La integración entre Google Earth Engine, QGIS y Quarto garantiza la reproducibilidad del flujo completo de análisis espacial.
+
+# Referencias
+
+Xu, H. (2006). Modification of Normalized Difference Water Index (NDWI) to enhance open water features in remotely sensed imagery. *International Journal of Remote Sensing*, 27(14), 3025–3033.
+
+Gorelick, N., Hancher, M., Dixon, M., Ilyushchenko, S., Thau, D., & Moore, R. (2017). Google Earth Engine: Planetary-scale geospatial analysis for everyone. *Remote Sensing of Environment*, 202, 18–27.
